@@ -1,0 +1,133 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      # The jar does NOT bundle the native library; per-platform builds are
+      # published next to it as release assets by the native jobs below.
+      - name: Build plugin jar
+        run: ./gradlew build --console=plain --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: build/libs/*.jar
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: libzenvotifier-linux-x86_64.so
+          # ARM64 Linux builds natively on an ARM runner: Forge does not
+          # cross-compile between architectures.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: libzenvotifier-linux-aarch64.so
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.forge/store
+            ~/.cargo/registry
+          key: forge-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            forge-${{ runner.os }}-${{ matrix.target }}-
+      - name: Install Forge
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
+          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
+      - name: Build native library (${{ matrix.target }})
+        run: forge build --release --target ${{ matrix.target }} --manifest-path rust/Cargo.toml
+      - name: Collect native library
+        run: |
+          mkdir -p dist
+          cp rust/target/${{ matrix.target }}/release/libzenvotifier.so dist/${{ matrix.asset }}
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.asset }}
+          path: dist/*
+
+  native-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: zenvotifier-windows-x86_64.dll
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: zenvotifier-windows-aarch64.dll
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+          key: cargo-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ matrix.target }}-
+      - name: Build native library (${{ matrix.target }})
+        run: cargo build --release --target ${{ matrix.target }} --manifest-path rust/Cargo.toml
+      - name: Collect native library
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp rust/target/${{ matrix.target }}/release/zenvotifier.dll dist/${{ matrix.asset }}
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.asset }}
+          path: dist/*
+
+  release:
+    needs: [plugin, native, native-windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: List release assets
+        run: ls -lh dist/
+      # Recreate the rolling release each run: updating assets on an existing
+      # release never refreshes its published date, delete + re-create does.
+      - name: Recreate latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release delete latest -y --cleanup-tag
+          fi
+          gh release create latest dist/* \
+            --title "Latest Release" \
+            --prerelease=false \
+            --target "$GITHUB_SHA"

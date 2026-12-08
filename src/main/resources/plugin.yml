@@ -1,0 +1,17 @@
+name: ZenVotifier
+version: ${version}
+main: com.github.vanes430.zenvotifier.ZenVotifier
+api-version: '1.21'
+folia-supported: true
+description: ZenVotifier by vanes430 - the Ultra Fast Votifier for Paper and Folia. NuVotifier-compatible vote receiver with listener and cryptography in native Rust, built on the PaperMC API with Folia schedulers. Provides the Votifier plugin name and fires both ZenVotifier and NuVotifier-compatible vote events.
+author: vanes430
+website: https://github.com/vanes430/ZenVotifier
+provides: [Votifier]
+commands:
+  zenvotifier:
+    description: ZenVotifier admin commands
+    permission: zen.reload
+permissions:
+  zen.reload:
+    description: Reload ZenVotifier
+    default: op
